@@ -1,0 +1,106 @@
+<?php
+/**
+ * Standalone tests for TBT_AI's pure parts (no WordPress).
+ *
+ *   php tests/test-ai-client.php
+ */
+
+if ( 'cli' !== PHP_SAPI ) {
+	exit;
+}
+
+define( 'ABSPATH', __DIR__ . '/' );
+
+class WP_Error {
+	private $code;
+	private $message;
+	private $data = array();
+	public function __construct( $code = '', $message = '', $data = array() ) {
+		$this->code    = $code;
+		$this->message = $message;
+		$this->data    = (array) $data;
+	}
+	public function get_error_code() { return $this->code; }
+	public function get_error_message() { return $this->message; }
+	public function add_data( $data ) { $this->data = array_merge( $this->data, (array) $data ); }
+	public function get_error_data() { return $this->data; }
+}
+function is_wp_error( $x ) { return $x instanceof WP_Error; }
+function wp_salt( $scheme = 'auth' ) { return 'test-salt-' . $scheme; }
+
+require __DIR__ . '/../includes/class-tbt-ai.php';
+
+$fails = 0;
+function check( $label, $cond ) {
+	global $fails;
+	echo ( $cond ? 'ok   ' : 'FAIL ' ) . $label . "\n";
+	if ( ! $cond ) {
+		++$fails;
+	}
+}
+
+// Reasoning-model rule.
+foreach ( array( 'gpt-5.6-luna' => true, 'gpt-5-mini' => true, 'o3-mini' => true, 'o4-mini' => true, 'gpt-5.1-chat-latest' => false, 'gpt-4o-mini' => false, 'gpt-4.1-mini' => false, 'claude-haiku-5-5' => false ) as $m => $want ) {
+	check( "reasoning($m) = " . var_export( $want, true ), TBT_AI::is_reasoning_model( $m ) === $want );
+}
+
+// OpenAI body.
+$b = TBT_AI::build_openai_body( 'gpt-5.6-luna', array( 'system' => 'S', 'user' => 'U', 'max_tokens' => 100, 'json' => true ) );
+check( 'openai: system + user messages', 2 === count( $b['messages'] ) && 'system' === $b['messages'][0]['role'] && 'U' === $b['messages'][1]['content'] );
+check( 'openai: max_completion_tokens', 100 === $b['max_completion_tokens'] );
+check( 'openai: json_object', 'json_object' === $b['response_format']['type'] );
+check( 'openai: low effort on reasoning model', 'low' === $b['reasoning_effort'] );
+
+$b = TBT_AI::build_openai_body( 'gpt-4o-mini', array( 'user' => 'U', 'json_schema' => array( 'name' => 'cards', 'schema' => array( 'type' => 'object' ) ) ) );
+check( 'openai: no effort on gpt-4o-mini', ! isset( $b['reasoning_effort'] ) );
+check( 'openai: json_schema strict', 'json_schema' === $b['response_format']['type'] && true === $b['response_format']['json_schema']['strict'] && 'cards' === $b['response_format']['json_schema']['name'] );
+check( 'openai: default max tokens', TBT_AI::DEFAULT_MAX_TOKENS === $b['max_completion_tokens'] );
+
+$b = TBT_AI::build_openai_body( 'gpt-5-mini', array( 'user' => 'U', 'reasoning' => '' ) );
+check( 'openai: reasoning "" sends no effort', ! isset( $b['reasoning_effort'] ) );
+
+// Anthropic body.
+$a = TBT_AI::build_anthropic_body( 'claude-haiku-5-5', array( 'system' => 'S', 'user' => 'U', 'json_schema' => array( 'name' => 'x', 'schema' => array( 'type' => 'object' ) ) ) );
+check( 'anthropic: schema → output_config.format', 'json_schema' === $a['output_config']['format']['type'] && array( 'type' => 'object' ) === $a['output_config']['format']['schema'] );
+check( 'anthropic: system kept', 'S' === $a['system'] );
+check( 'anthropic: one user message', 1 === count( $a['messages'] ) && 'user' === $a['messages'][0]['role'] );
+
+$a = TBT_AI::build_anthropic_body( 'claude-haiku-5-5', array( 'user' => 'U', 'json' => true ) );
+check( 'anthropic: json → JSON-only instruction', false !== strpos( $a['system'], 'Return only a JSON object' ) && ! isset( $a['output_config'] ) );
+
+$a = TBT_AI::build_anthropic_body( 'claude-haiku-5-5', array( 'user' => 'U' ) );
+check( 'anthropic: no system when none given', ! isset( $a['system'] ) );
+
+// Parsers.
+$r = TBT_AI::parse_openai( 200, array( 'choices' => array( array( 'message' => array( 'content' => ' [1] ' ) ) ), 'usage' => array( 'prompt_tokens' => 10, 'completion_tokens' => 5 ) ), 'gpt-5.6-luna' );
+check( 'parse_openai: text and tokens', is_array( $r ) && '[1]' === $r['text'] && 10 === $r['input_tokens'] && 5 === $r['output_tokens'] && 'openai' === $r['provider'] );
+
+$r = TBT_AI::parse_openai( 200, array( 'choices' => array( array( 'message' => array( 'content' => '' ), 'finish_reason' => 'length' ) ) ), 'gpt-5.6-luna' );
+check( 'parse_openai: empty content is an error', is_wp_error( $r ) && false !== strpos( $r->get_error_message(), 'length' ) );
+
+$r = TBT_AI::parse_openai( 401, array( 'error' => array( 'message' => 'Incorrect API key provided' ) ), 'gpt-5.6-luna' );
+check( 'parse_openai: HTTP error message', is_wp_error( $r ) && 'OpenAI HTTP 401: Incorrect API key provided' === $r->get_error_message() );
+
+$r = TBT_AI::parse_anthropic( 200, array( 'content' => array( array( 'type' => 'text', 'text' => '{"a":1}' ) ), 'usage' => array( 'input_tokens' => 7, 'output_tokens' => 3 ) ), 'claude-haiku-5-5' );
+check( 'parse_anthropic: text and tokens', is_array( $r ) && '{"a":1}' === $r['text'] && 7 === $r['input_tokens'] && 'anthropic' === $r['provider'] );
+
+$r = TBT_AI::parse_anthropic( 529, array( 'error' => array( 'message' => 'Overloaded' ) ), 'claude-haiku-5-5' );
+check( 'parse_anthropic: HTTP error message', is_wp_error( $r ) && 'Anthropic HTTP 529: Overloaded' === $r->get_error_message() );
+
+// Cost.
+$prices = array( 'gpt-5.6-luna' => array( 'in' => 0.20, 'out' => 1.20 ) );
+check( 'cost: 1M in + 1M out = $1.40', abs( TBT_AI::cost( 'gpt-5.6-luna', 1000000, 1000000, $prices ) - 1.40 ) < 1e-9 );
+check( 'cost: unpriced model is null', null === TBT_AI::cost( 'gpt-4o-mini', 10, 10, $prices ) );
+
+// Encryption round trip.
+if ( function_exists( 'openssl_encrypt' ) ) {
+	$enc = TBT_AI::encrypt( 'sk-test-1234' );
+	check( 'encrypt: stored form is not the key', 0 === strpos( $enc, 'enc:' ) && false === strpos( $enc, 'sk-test' ) );
+	check( 'decrypt: round trip', 'sk-test-1234' === TBT_AI::decrypt( $enc ) );
+	check( 'decrypt: garbage → empty', '' === TBT_AI::decrypt( 'enc:@@@' ) );
+}
+check( 'decrypt: plain stored key passes through', 'sk-plain' === TBT_AI::decrypt( 'sk-plain' ) );
+check( 'encrypt: empty stays empty', '' === TBT_AI::encrypt( '' ) );
+
+echo $fails ? "\n{$fails} FAILED\n" : "\nAll passed\n";
+exit( $fails ? 1 : 0 );

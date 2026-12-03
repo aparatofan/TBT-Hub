@@ -40,6 +40,7 @@ Keep this file concise. It is loaded at the start of every Claude Code session.
 - Keep the plugin registry filter-based (`tbt_hub_items`) so the Overview reflects active consumers rather than a hard-coded list.
 - The owner-capability block is intentionally mirrored with TBT Register and guarded so either plugin can provide it. Do not edit that block in only one repository unless the task explicitly accepts divergence.
 - Follow existing WordPress escaping/capability practices on admin output.
+- AI keys and calls (1.7.0): tools use `TBT_AI` (`includes/class-tbt-ai.php`) when Hub has a key for their slot; never print, log or commit a key. Slot slugs and the `tbt_hub_ai_keys` option shape are data contracts — additive only. Run `php tests/test-ai-client.php` after changing the client.
 
 ## Validation
 
