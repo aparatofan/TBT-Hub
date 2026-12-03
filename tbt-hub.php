@@ -3,7 +3,7 @@
  * Plugin Name: TBT Hub
  * Description: Central admin menu and index page for all TBT plugins, and the
  *              canonical source of the shared TBT design system.
- * Version:     1.6.0
+ * Version:     1.7.0
  * Author:      Mariusz Mirecki
  */
 
@@ -15,10 +15,49 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Constants
  * ---------------------------------------------------------------------- */
 
-define( 'TBT_HUB_VERSION', '1.6.0' );
+define( 'TBT_HUB_VERSION', '1.7.0' );
 define( 'TBT_HUB_SLUG', 'tbt-hub' );          // other TBT plugins check for this
 define( 'TBT_HUB_URL', plugin_dir_url( __FILE__ ) );
 define( 'TBT_HUB_DIR', plugin_dir_path( __FILE__ ) );
+define( 'TBT_HUB_DB_VERSION', '1.0' );   // first Hub table: the AI usage log (1.7.0)
+
+/* -------------------------------------------------------------------------
+ * AI Keys (1.7.0)
+ *
+ * One place for every AI key, a shared client (TBT_AI) that tools call when
+ * Hub has a key for their slot, and a usage log behind the Spend tab.
+ * ---------------------------------------------------------------------- */
+
+require_once TBT_HUB_DIR . 'includes/class-tbt-ai.php';
+require_once TBT_HUB_DIR . 'includes/class-tbt-ai-admin.php';
+
+register_activation_hook( __FILE__, array( 'TBT_AI', 'install' ) );
+
+// FTP deploys never run the activation hook, so the table is also created
+// (or upgraded) the first time this version loads.
+add_action(
+	'plugins_loaded',
+	function () {
+		if ( get_option( 'tbt_hub_db_version' ) !== TBT_HUB_DB_VERSION ) {
+			TBT_AI::install();
+		}
+		if ( ! wp_next_scheduled( TBT_AI::PRUNE_HOOK ) ) {
+			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', TBT_AI::PRUNE_HOOK );
+		}
+	}
+);
+add_action( TBT_AI::PRUNE_HOOK, array( 'TBT_AI', 'prune' ) );
+
+register_deactivation_hook(
+	__FILE__,
+	function () {
+		wp_clear_scheduled_hook( TBT_AI::PRUNE_HOOK );
+	}
+);
+
+if ( is_admin() ) {
+	TBT_AI_Admin::init();
+}
 
 /* -------------------------------------------------------------------------
  * Shared design system

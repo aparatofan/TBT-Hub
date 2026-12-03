@@ -8,6 +8,32 @@ filter, so the index always reflects what is actually installed and active.
 
 ---
 
+## AI Keys (1.7.0)
+
+TBT → **AI Keys** (administrators only) holds one OpenAI key and model per tool, one Anthropic backup key, and the ElevenLabs keys. The **Spend** tab shows calls, failures, backup use, tokens and estimated cost per tool per month, from the `{prefix}tbt_ai_log` table (counts only, no prompts; pruned after 13 months).
+
+Text slots: `swipe`, `drill`, `dictionary`, `matching_game`, `flashcards`, `notes_ask_ai`, `notes_cards`. Audio slots: `flashcards`, `fill`, `drill`, `dictionary`, `notes`.
+
+Public API for tools (always guard with `class_exists( 'TBT_AI' )` and keep the old path as fallback):
+
+```php
+TBT_AI::has_key( $slot );                 // Hub has a key for this text slot
+TBT_AI::model( $slot );                   // '' if unset
+TBT_AI::text( $slot, array(
+	'user'          => $prompt,            // required
+	'system'        => $system,            // optional
+	'max_tokens'    => 4096,
+	'json'          => true,               // or 'json_schema' => ['name' => 'x', 'schema' => [...]]
+	'timeout'       => 120,
+	'reasoning'     => 'low',              // '' for none
+	'default_model' => 'gpt-5.6-luna',     // used when the slot has no model
+) ); // → ['text','provider','model','input_tokens','output_tokens'] or WP_Error
+TBT_AI::audio_key( $slot );               // ElevenLabs key or ''
+TBT_AI::log_audio( $slot, $chars, $ok, $http_code, $error );
+```
+
+`text()` calls OpenAI Chat Completions with the slot's key. If that fails for any reason and a backup key is saved, it tries Anthropic once (`output_config.format` for a schema). Every attempt is logged.
+
 ## The shared design system
 
 TBT Hub owns four stylesheet handles:
