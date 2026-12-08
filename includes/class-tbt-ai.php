@@ -1,7 +1,7 @@
 <?php
 /**
  * TBT AI — one place for every AI key on the site, a shared client, and a
- * usage log (Hub 1.7.0).
+ * usage log (Hub 1.7.0). Images through OpenAI since 1.8.0.
  *
  * Tools call TBT_AI::text( '<slot>', [...] ) when TBT_AI::has_key( '<slot>' )
  * is true, and keep their own code path otherwise. Each slot has its own
@@ -17,17 +17,22 @@ defined( 'ABSPATH' ) || exit;
 
 class TBT_AI {
 
-	const OPTION               = 'tbt_hub_ai_keys';
-	const OPENAI_ENDPOINT      = 'https://api.openai.com/v1/chat/completions';
-	const ANTHROPIC_ENDPOINT   = 'https://api.anthropic.com/v1/messages';
-	const ANTHROPIC_VERSION    = '2023-06-01';
-	const ELEVENLABS_USER      = 'https://api.elevenlabs.io/v1/user';
-	const DEFAULT_BACKUP_MODEL = 'claude-haiku-5-5';
-	const DEFAULT_TIMEOUT      = 120;
-	const DEFAULT_MAX_TOKENS   = 4096;
-	const LOG_TABLE            = 'tbt_ai_log';
-	const PRUNE_HOOK           = 'tbt_hub_ai_log_prune';
-	const LOG_MONTHS           = 13;
+	const OPTION                 = 'tbt_hub_ai_keys';
+	const OPENAI_ENDPOINT        = 'https://api.openai.com/v1/chat/completions';
+	const OPENAI_IMAGES_ENDPOINT = 'https://api.openai.com/v1/images/generations';
+	const OPENAI_MODELS_ENDPOINT = 'https://api.openai.com/v1/models/';
+	const ANTHROPIC_ENDPOINT     = 'https://api.anthropic.com/v1/messages';
+	const ANTHROPIC_VERSION      = '2023-06-01';
+	const ELEVENLABS_USER        = 'https://api.elevenlabs.io/v1/user';
+	const DEFAULT_BACKUP_MODEL   = 'claude-haiku-5-5';
+	const DEFAULT_IMAGE_MODEL    = 'gpt-image-2.5-flare'; // Admin placeholder and test() only.
+	const DEFAULT_IMAGE_SIZE     = '1024x1024';
+	const DEFAULT_IMAGE_TIMEOUT  = 150;
+	const DEFAULT_TIMEOUT        = 120;
+	const DEFAULT_MAX_TOKENS     = 4096;
+	const LOG_TABLE              = 'tbt_ai_log';
+	const PRUNE_HOOK             = 'tbt_hub_ai_log_prune';
+	const LOG_MONTHS             = 13;
 
 	/**
 	 * Text slots, in display order. Slugs are data contracts: never rename.
@@ -43,7 +48,25 @@ class TBT_AI {
 			'flashcards'    => 'Flashcards',
 			'notes_ask_ai'  => 'Notes — Ask AI',
 			'notes_cards'   => 'Notes — Expression cards',
+			'speaking_cards' => 'Speaking Cards',
 		);
+	}
+
+	/**
+	 * OpenAI image slots, in display order (1.8.0). Each slug must also be a
+	 * text slot: an image slot uses the text key of the same slug.
+	 *
+	 * @return array<string,string>
+	 */
+	public static function image_slots() {
+		return array( 'speaking_cards' => 'Speaking Cards' );
+	}
+
+	/**
+	 * @return string[] Allowed image qualities.
+	 */
+	public static function image_qualities() {
+		return array( 'low', 'medium', 'high' );
 	}
 
 	/**
@@ -81,6 +104,7 @@ class TBT_AI {
 			),
 			'text'   => array(),
 			'audio'  => array(),
+			'image'  => array(),
 			'prices' => array(
 				'gpt-5.6-luna' => array(
 					'in'  => 0.20,
@@ -105,6 +129,16 @@ class TBT_AI {
 		foreach ( self::audio_slots() as $slot => $label ) {
 			$row                   = isset( $stored['audio'][ $slot ] ) && is_array( $stored['audio'][ $slot ] ) ? $stored['audio'][ $slot ] : array();
 			$out['audio'][ $slot ] = array_merge( array( 'key' => '' ), $row );
+		}
+		foreach ( self::image_slots() as $slot => $label ) {
+			$row                   = isset( $stored['image'][ $slot ] ) && is_array( $stored['image'][ $slot ] ) ? $stored['image'][ $slot ] : array();
+			$out['image'][ $slot ] = array_merge(
+				array(
+					'model'   => '',
+					'quality' => '',
+				),
+				$row
+			);
 		}
 		if ( isset( $stored['prices'] ) && is_array( $stored['prices'] ) ) {
 			$out['prices'] = $stored['prices'];
@@ -208,6 +242,27 @@ class TBT_AI {
 	public static function audio_key( $slot ) {
 		$s = self::settings();
 		return isset( $s['audio'][ $slot ] ) ? self::decrypt( $s['audio'][ $slot ]['key'] ) : '';
+	}
+
+	/**
+	 * An image slot uses the text key of the same slug.
+	 */
+	public static function has_image_key( $slot ) {
+		return isset( self::image_slots()[ $slot ] ) && self::has_key( $slot );
+	}
+
+	public static function image_model( $slot ) {
+		$s = self::settings();
+		return isset( $s['image'][ $slot ] ) ? trim( (string) $s['image'][ $slot ]['model'] ) : '';
+	}
+
+	/**
+	 * @return string 'low' | 'medium' | 'high', or '' when unset.
+	 */
+	public static function image_quality( $slot ) {
+		$s       = self::settings();
+		$quality = isset( $s['image'][ $slot ] ) ? (string) $s['image'][ $slot ]['quality'] : '';
+		return in_array( $quality, self::image_qualities(), true ) ? $quality : '';
 	}
 
 	public static function backup_key() {
@@ -364,6 +419,82 @@ class TBT_AI {
 		);
 	}
 
+	/**
+	 * Generate one picture for a tool. OpenAI only: there is no backup.
+	 * The image data is returned to the caller and never logged or stored.
+	 *
+	 * @param string $slot Image slot.
+	 * @param array  $args {
+	 *     @type string $prompt        Required.
+	 *     @type string $size          Default '1024x1024'.
+	 *     @type string $quality       Overrides the slot's quality.
+	 *     @type string $default_model Used when the slot has no model.
+	 *     @type int    $timeout       Seconds, default 150.
+	 * }
+	 * @return array|WP_Error [ 'b64', 'mime', 'provider' => 'openai', 'model',
+	 *                          'input_tokens', 'output_tokens' ]
+	 */
+	public static function image( $slot, array $args ) {
+		$key = isset( self::image_slots()[ $slot ] ) ? self::key( $slot ) : '';
+		if ( '' === $key ) {
+			return new WP_Error( 'tbt_ai_no_key', sprintf( 'No AI key for "%s" in TBT → AI Keys.', $slot ) );
+		}
+		$model = self::image_model( $slot );
+		if ( '' === $model && ! empty( $args['default_model'] ) ) {
+			$model = (string) $args['default_model'];
+		}
+		if ( '' === $model ) {
+			return new WP_Error( 'tbt_ai_no_model', sprintf( 'No image model for "%s" in TBT → AI Keys.', $slot ) );
+		}
+		$prompt = isset( $args['prompt'] ) ? trim( (string) $args['prompt'] ) : '';
+		if ( '' === $prompt ) {
+			return new WP_Error( 'tbt_ai_no_prompt', 'Empty prompt.' );
+		}
+
+		$quality = ! empty( $args['quality'] ) ? (string) $args['quality'] : self::image_quality( $slot );
+		$size    = ! empty( $args['size'] ) ? (string) $args['size'] : self::DEFAULT_IMAGE_SIZE;
+		$timeout = isset( $args['timeout'] ) ? max( 10, (int) $args['timeout'] ) : self::DEFAULT_IMAGE_TIMEOUT;
+		$headers = array( 'Authorization' => 'Bearer ' . $key );
+		$mime    = 'image/webp';
+		$start   = microtime( true );
+
+		$response = self::post( self::OPENAI_IMAGES_ENDPOINT, $headers, self::build_openai_image_body( $model, $prompt, $size, $quality, true ), $timeout );
+
+		// A model that rejects the WebP options gets one PNG retry.
+		if ( ! is_wp_error( $response ) && 400 === (int) wp_remote_retrieve_response_code( $response ) ) {
+			$err = json_decode( wp_remote_retrieve_body( $response ), true );
+			$msg = isset( $err['error']['message'] ) ? (string) $err['error']['message'] : '';
+			if ( false !== stripos( $msg, 'output_format' ) || false !== stripos( $msg, 'output_compression' ) ) {
+				$mime     = 'image/png';
+				$response = self::post( self::OPENAI_IMAGES_ENDPOINT, $headers, self::build_openai_image_body( $model, $prompt, $size, $quality, false ), $timeout );
+			}
+		}
+
+		$ms = (int) round( ( microtime( true ) - $start ) * 1000 );
+
+		if ( is_wp_error( $response ) ) {
+			$call = array(
+				'result' => new WP_Error( 'tbt_ai_http', 'OpenAI: ' . $response->get_error_message() ),
+				'http'   => 0,
+				'ms'     => $ms,
+			);
+		} else {
+			$code = (int) wp_remote_retrieve_response_code( $response );
+			$data = json_decode( wp_remote_retrieve_body( $response ), true );
+			$call = array(
+				'result' => self::parse_openai_image( $code, is_array( $data ) ? $data : array(), $model, $mime ),
+				'http'   => $code,
+				'ms'     => $ms,
+			);
+			unset( $data, $response );
+		}
+
+		// log_attempt() records counts only; the base64 never reaches the log.
+		self::log_attempt( 'image:' . $slot, 'openai', $model, $call );
+
+		return $call['result'];
+	}
+
 	private static function post( $url, array $headers, array $body, $timeout ) {
 		return wp_remote_post(
 			$url,
@@ -463,6 +594,45 @@ class TBT_AI {
 		return $body;
 	}
 
+	/**
+	 * Body for POST /v1/images/generations. $format = false leaves out the
+	 * WebP options (the API then returns PNG).
+	 */
+	public static function build_openai_image_body( $model, $prompt, $size, $quality, $format = true ) {
+		$quality = in_array( (string) $quality, self::image_qualities(), true ) ? (string) $quality : 'medium';
+		$body    = array(
+			'model'   => (string) $model,
+			'prompt'  => (string) $prompt,
+			'n'       => 1,
+			'size'    => '' !== (string) $size ? (string) $size : self::DEFAULT_IMAGE_SIZE,
+			'quality' => $quality,
+		);
+		if ( $format ) {
+			$body['output_format']      = 'webp';
+			$body['output_compression'] = 82;
+		}
+		return $body;
+	}
+
+	public static function parse_openai_image( $code, array $data, $model, $mime ) {
+		if ( 200 !== (int) $code ) {
+			$detail = isset( $data['error']['message'] ) ? (string) $data['error']['message'] : 'unknown error';
+			return new WP_Error( 'tbt_ai_api', sprintf( 'OpenAI HTTP %d: %s', $code, self::short( $detail ) ), array( 'http' => (int) $code ) );
+		}
+		$b64 = isset( $data['data'][0]['b64_json'] ) ? (string) $data['data'][0]['b64_json'] : '';
+		if ( '' === $b64 ) {
+			return new WP_Error( 'tbt_ai_empty', 'OpenAI returned no image.', array( 'http' => 200 ) );
+		}
+		return array(
+			'b64'           => $b64,
+			'mime'          => (string) $mime,
+			'provider'      => 'openai',
+			'model'         => (string) $model,
+			'input_tokens'  => isset( $data['usage']['input_tokens'] ) ? (int) $data['usage']['input_tokens'] : 0,
+			'output_tokens' => isset( $data['usage']['output_tokens'] ) ? (int) $data['usage']['output_tokens'] : 0,
+		);
+	}
+
 	public static function parse_openai( $code, array $data, $model ) {
 		if ( 200 !== (int) $code ) {
 			$detail = isset( $data['error']['message'] ) ? (string) $data['error']['message'] : 'unknown error';
@@ -534,7 +704,7 @@ class TBT_AI {
 	 * ------------------------------------------------------------------ */
 
 	/**
-	 * @param string $kind 'text' | 'backup' | 'audio'.
+	 * @param string $kind 'text' | 'backup' | 'audio' | 'image'.
 	 * @param string $slot Slot slug (ignored for backup).
 	 * @return array ['ok' => bool, 'message' => string]
 	 */
@@ -587,6 +757,10 @@ class TBT_AI {
 			return array( 'ok' => false, 'message' => sprintf( '✗ HTTP %d: %s', $code, self::short( $detail ) ) );
 		}
 
+		if ( 'image' === $kind ) {
+			return self::test_image( $slot );
+		}
+
 		$key = self::key( $slot );
 		if ( '' === $key ) {
 			return array( 'ok' => false, 'message' => 'No key saved yet.' );
@@ -597,6 +771,56 @@ class TBT_AI {
 		}
 		$call = self::openai_call( $key, $model, $probe );
 		self::log_attempt( $slot . ':test', 'openai', $model, $call );
+		return self::test_result( $call, $model );
+	}
+
+	/**
+	 * Image test: look the model up with the key. Generates nothing, so it
+	 * costs nothing. Logged as image:<slot>:test, which Spend leaves out.
+	 */
+	private static function test_image( $slot ) {
+		$key = self::key( $slot );
+		if ( '' === $key ) {
+			return array( 'ok' => false, 'message' => 'No key saved yet (uses the text key of this tool).' );
+		}
+		$model = self::image_model( $slot );
+		if ( '' === $model ) {
+			$model = self::DEFAULT_IMAGE_MODEL;
+		}
+
+		$start    = microtime( true );
+		$response = wp_remote_get(
+			self::OPENAI_MODELS_ENDPOINT . rawurlencode( $model ),
+			array(
+				'timeout' => 20,
+				'headers' => array( 'Authorization' => 'Bearer ' . $key ),
+			)
+		);
+		$ms = (int) round( ( microtime( true ) - $start ) * 1000 );
+
+		if ( is_wp_error( $response ) ) {
+			$result = new WP_Error( 'tbt_ai_http', 'OpenAI: ' . $response->get_error_message() );
+			$code   = 0;
+		} else {
+			$code = (int) wp_remote_retrieve_response_code( $response );
+			if ( 200 === $code ) {
+				$result = array(
+					'input_tokens'  => 0,
+					'output_tokens' => 0,
+				);
+			} else {
+				$data   = json_decode( wp_remote_retrieve_body( $response ), true );
+				$detail = isset( $data['error']['message'] ) ? (string) $data['error']['message'] : 'error';
+				$result = new WP_Error( 'tbt_ai_api', sprintf( 'HTTP %d: %s', $code, self::short( $detail ) ) );
+			}
+		}
+
+		$call = array(
+			'result' => $result,
+			'http'   => $code,
+			'ms'     => $ms,
+		);
+		self::log_attempt( 'image:' . $slot . ':test', 'openai', $model, $call );
 		return self::test_result( $call, $model );
 	}
 
