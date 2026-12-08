@@ -118,6 +118,53 @@ check( 'parse_openai_image: empty data is an error', is_wp_error( $r ) && 'OpenA
 $r = TBT_AI::parse_openai_image( 400, array( 'error' => array( 'message' => 'Your request was rejected by the safety system.' ) ), 'gpt-image-2.5-flare', 'image/webp' );
 check( 'parse_openai_image: 400 message passes through', is_wp_error( $r ) && 'OpenAI HTTP 400: Your request was rejected by the safety system.' === $r->get_error_message() );
 
+// Gemini images (1.9.0).
+check( 'gemini_aspect: 1024x1024 → 1:1', '1:1' === TBT_AI::gemini_aspect( '1024x1024' ) );
+check( 'gemini_aspect: 1536x1024 → 3:2', '3:2' === TBT_AI::gemini_aspect( '1536x1024' ) );
+check( 'gemini_aspect: 1024x1536 → 2:3', '2:3' === TBT_AI::gemini_aspect( '1024x1536' ) );
+check( 'gemini_aspect: 1000x300 (10:3, not offered) → 1:1', '1:1' === TBT_AI::gemini_aspect( '1000x300' ) );
+check( 'gemini_aspect: empty → 1:1', '1:1' === TBT_AI::gemini_aspect( '' ) );
+check( 'gemini_aspect: garbage → 1:1', '1:1' === TBT_AI::gemini_aspect( 'abc' ) );
+check( 'gemini_aspect: 1920x1080 → 16:9', '16:9' === TBT_AI::gemini_aspect( '1920x1080' ) );
+
+$b = TBT_AI::build_gemini_image_body( 'A watercolour fox', '1024x1024', array( 'IMAGE' ) );
+check( 'build_gemini_image_body: prompt in contents[0].parts[0].text', 'A watercolour fox' === $b['contents'][0]['parts'][0]['text'] );
+check( 'build_gemini_image_body: modalities pass through', array( 'IMAGE' ) === $b['generationConfig']['responseModalities'] );
+check( 'build_gemini_image_body: aspect 1:1', '1:1' === $b['generationConfig']['imageConfig']['aspectRatio'] );
+check( 'build_gemini_image_body: imageSize 1K', '1K' === $b['generationConfig']['imageConfig']['imageSize'] );
+$b = TBT_AI::build_gemini_image_body( 'x', '1024x1024', array( 'a' => 'TEXT', 'b' => 'IMAGE' ) );
+check( 'build_gemini_image_body: TEXT+IMAGE as a list', array( 'TEXT', 'IMAGE' ) === $b['generationConfig']['responseModalities'] );
+
+$ok = array(
+	'candidates'    => array( array( 'content' => array( 'parts' => array( array( 'inlineData' => array( 'mimeType' => 'image/png', 'data' => 'AAAA' ) ) ) ), 'finishReason' => 'STOP' ) ),
+	'usageMetadata' => array( 'promptTokenCount' => 12, 'candidatesTokenCount' => 1290 ),
+);
+$r  = TBT_AI::parse_gemini_image( 200, $ok, 'gemini-3.1-flash-image' );
+check( 'parse_gemini_image: inlineData PNG + usage', is_array( $r ) && 'AAAA' === $r['b64'] && 'image/png' === $r['mime'] && 'gemini' === $r['provider'] && 'gemini-3.1-flash-image' === $r['model'] && 12 === $r['input_tokens'] && 1290 === $r['output_tokens'] );
+
+$r = TBT_AI::parse_gemini_image( 200, array( 'candidates' => array( array( 'content' => array( 'parts' => array( array( 'inline_data' => array( 'mime_type' => 'image/jpeg', 'data' => 'JJJJ' ) ) ) ) ) ) ), 'm' );
+check( 'parse_gemini_image: snake-case inline_data JPEG, no usage → 0', is_array( $r ) && 'JJJJ' === $r['b64'] && 'image/jpeg' === $r['mime'] && 0 === $r['input_tokens'] && 0 === $r['output_tokens'] );
+
+$r = TBT_AI::parse_gemini_image( 200, array( 'candidates' => array( array( 'content' => array( 'parts' => array( array( 'text' => 'Here is your picture.' ), array( 'inlineData' => array( 'data' => 'PPPP' ) ), array( 'inlineData' => array( 'data' => 'QQQQ' ) ) ) ) ) ) ), 'm' );
+check( 'parse_gemini_image: text part first → first image, mime defaults to PNG', is_array( $r ) && 'PPPP' === $r['b64'] && 'image/png' === $r['mime'] );
+
+$r = TBT_AI::parse_gemini_image( 200, array( 'candidates' => array( array( 'finishReason' => 'SAFETY' ) ) ), 'm' );
+check( 'parse_gemini_image: no image + SAFETY', is_wp_error( $r ) && 'tbt_ai_empty' === $r->get_error_code() && 'Gemini returned no image (SAFETY).' === $r->get_error_message() );
+
+$r = TBT_AI::parse_gemini_image( 200, array(), 'm' );
+check( 'parse_gemini_image: empty body', is_wp_error( $r ) && 'Gemini returned no image.' === $r->get_error_message() );
+
+$r = TBT_AI::parse_gemini_image( 200, array( 'promptFeedback' => array( 'blockReason' => 'PROHIBITED_CONTENT' ) ), 'm' );
+check( 'parse_gemini_image: blockReason', is_wp_error( $r ) && 'tbt_ai_blocked' === $r->get_error_code() && 'Gemini blocked the prompt: PROHIBITED_CONTENT' === $r->get_error_message() );
+
+$r = TBT_AI::parse_gemini_image( 400, array( 'error' => array( 'message' => 'API key not valid. Please pass a valid API key.' ) ), 'm' );
+check( 'parse_gemini_image: 400 message passes through', is_wp_error( $r ) && 'Gemini HTTP 400: API key not valid. Please pass a valid API key.' === $r->get_error_message() );
+
+check( 'normalise_image_provider: missing → openai', 'openai' === TBT_AI::normalise_image_provider( null ) && 'openai' === TBT_AI::normalise_image_provider( '' ) );
+check( 'normalise_image_provider: unknown → openai', 'openai' === TBT_AI::normalise_image_provider( 'midjourney' ) );
+check( 'normalise_image_provider: gemini / openai kept', 'gemini' === TBT_AI::normalise_image_provider( 'gemini' ) && 'openai' === TBT_AI::normalise_image_provider( 'openai' ) );
+check( 'GEMINI_ENDPOINT is v1 and keyless', 'https://generativelanguage.googleapis.com/v1/models/' === TBT_AI::GEMINI_ENDPOINT );
+
 // Slots.
 check( 'image_slots ⊆ text_slots', array() === array_diff( array_keys( TBT_AI::image_slots() ), array_keys( TBT_AI::text_slots() ) ) );
 check( 'text_slots: speaking_cards is last', 'speaking_cards' === array_key_last( TBT_AI::text_slots() ) );
