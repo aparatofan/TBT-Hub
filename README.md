@@ -8,9 +8,9 @@ filter, so the index always reflects what is actually installed and active.
 
 ---
 
-## AI Keys (1.7.0, images 1.8.0)
+## AI Keys (1.7.0, images 1.8.0, Gemini images 1.9.0)
 
-TBT → **AI Keys** (administrators only) holds one OpenAI key and model per tool, the image model and quality for tools that make pictures, one Anthropic backup key, and the ElevenLabs keys. The **Spend** tab shows calls, failures, backup use, tokens and estimated cost per tool per month, from the `{prefix}tbt_ai_log` table (counts only, no prompts; pruned after 13 months).
+TBT → **AI Keys** (administrators only) holds one OpenAI key and model per tool, the image provider, model and quality for tools that make pictures, one Google (Gemini) key for images, one Anthropic backup key, and the ElevenLabs keys. The **Spend** tab shows calls, failures, backup use, tokens and estimated cost per tool per month, from the `{prefix}tbt_ai_log` table (counts only, no prompts; pruned after 13 months).
 
 Text slots: `swipe`, `drill`, `dictionary`, `matching_game`, `flashcards`, `notes_ask_ai`, `notes_cards`, `speaking_cards`. Image slots (1.8.0): `speaking_cards`. Audio slots: `flashcards`, `fill`, `drill`, `dictionary`, `notes`.
 
@@ -31,23 +31,26 @@ TBT_AI::text( $slot, array(
 TBT_AI::audio_key( $slot );               // ElevenLabs key or ''
 TBT_AI::log_audio( $slot, $chars, $ok, $http_code, $error );
 
-// Images (1.8.0) — OpenAI only, no backup.
+// Images (1.8.0; Gemini 1.9.0) — OpenAI or Gemini per slot, no backup.
 TBT_AI::image_slots();                    // ['speaking_cards' => 'Speaking Cards']
-TBT_AI::has_image_key( $slot );           // the text key of the same slug is set
+TBT_AI::image_provider( $slot );          // 'openai' (default) | 'gemini'
+TBT_AI::has_image_key( $slot );           // OpenAI: the text key of the same slug; Gemini: the Google key
 TBT_AI::image_model( $slot );             // '' if unset
 TBT_AI::image_quality( $slot );           // 'low' | 'medium' | 'high', '' if unset
 TBT_AI::image( $slot, array(
 	'prompt'        => $prompt,            // required
 	'size'          => '1024x1024',
-	'quality'       => 'medium',           // overrides the slot's quality
-	'default_model' => 'gpt-image-2.5-flare', // used when the slot has no model
+	'quality'       => 'medium',           // overrides the slot's quality (OpenAI only)
+	'default_model' => 'gpt-image-2.5-flare', // OpenAI only: used when the slot has no model
 	'timeout'       => 150,
-) ); // → ['b64','mime','provider' => 'openai','model','input_tokens','output_tokens'] or WP_Error
+) ); // → ['b64','mime','provider' => 'openai'|'gemini','model','input_tokens','output_tokens'] or WP_Error
 ```
 
 `text()` calls OpenAI Chat Completions with the slot's key. If that fails for any reason and a backup key is saved, it tries Anthropic once (`output_config.format` for a schema). Every attempt is logged.
 
 `image()` calls OpenAI `/v1/images/generations` with the text key of the same slug, asking for WebP (`mime` = `image/webp`); if the model rejects the WebP options it retries once as PNG (`image/png`). Hub never stores or logs the image data: saving the picture is the calling tool's job. Each attempt is logged as `image:<slot>` (tokens only) and shows on Spend as "<Tool> (images)". The image **Test** on the Keys tab only looks the model up (`GET /v1/models/<model>`), so it generates nothing and costs nothing.
+
+**Gemini images (1.9.0).** Each image slot has a **Provider**: OpenAI (the default; settings saved before 1.9.0 read as OpenAI) or Google Gemini. A Gemini slot uses the one Google key from the **Google (Gemini) — images** section, created in Google AI Studio (aistudio.google.com → Get API key). Image generation needs billing switched on for that Google project: image models have no free tier on the API. `image()` then calls `POST https://generativelanguage.googleapis.com/v1/models/<model>:generateContent`, with the key in the `x-goog-api-key` header (never in the URL). It asks for `responseModalities: ['IMAGE']`, an `aspectRatio` from the size (1024×1024 → 1:1) and `imageSize: '1K'`. If the model rejects the modalities, it retries once with `['TEXT', 'IMAGE']`. The model is the slot's model, else `gemini-3.1-flash-image`. The caller's `default_model` and `quality` are ignored. The picture comes back as PNG or JPEG (`mime` from the reply). There is no fallback between providers: a Gemini failure is a `WP_Error`, as an OpenAI failure is. Calls are logged with provider `gemini`, and the cost on Spend comes from the Prices table (enter Google's output price per 1M tokens). The image **Test** for a Gemini slot only looks the model up (`GET …/v1/models/<model>`), so it also costs nothing.
 
 ## The shared design system
 

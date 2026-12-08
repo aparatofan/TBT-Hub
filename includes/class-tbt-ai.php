@@ -1,7 +1,8 @@
 <?php
 /**
  * TBT AI — one place for every AI key on the site, a shared client, and a
- * usage log (Hub 1.7.0). Images through OpenAI since 1.8.0.
+ * usage log (Hub 1.7.0). Images through OpenAI since 1.8.0, and through
+ * Google Gemini per image slot since 1.9.0.
  *
  * Tools call TBT_AI::text( '<slot>', [...] ) when TBT_AI::has_key( '<slot>' )
  * is true, and keep their own code path otherwise. Each slot has its own
@@ -24,6 +25,8 @@ class TBT_AI {
 	const ANTHROPIC_ENDPOINT     = 'https://api.anthropic.com/v1/messages';
 	const ANTHROPIC_VERSION      = '2023-06-01';
 	const ELEVENLABS_USER        = 'https://api.elevenlabs.io/v1/user';
+	const GEMINI_ENDPOINT        = 'https://generativelanguage.googleapis.com/v1/models/';
+	const DEFAULT_GEMINI_IMAGE_MODEL = 'gemini-3.1-flash-image';
 	const DEFAULT_BACKUP_MODEL   = 'claude-haiku-5-5';
 	const DEFAULT_IMAGE_MODEL    = 'gpt-image-2.5-flare'; // Admin placeholder and test() only.
 	const DEFAULT_IMAGE_SIZE     = '1024x1024';
@@ -53,13 +56,38 @@ class TBT_AI {
 	}
 
 	/**
-	 * OpenAI image slots, in display order (1.8.0). Each slug must also be a
-	 * text slot: an image slot uses the text key of the same slug.
+	 * Image slots, in display order (1.8.0). Each slug must also be a text
+	 * slot: an OpenAI image slot uses the text key of the same slug; a Gemini
+	 * one (1.9.0) uses the one Google key.
 	 *
 	 * @return array<string,string>
 	 */
 	public static function image_slots() {
 		return array( 'speaking_cards' => 'Speaking Cards' );
+	}
+
+	/**
+	 * Image providers (1.9.0). Slugs are stored in image[slot][provider].
+	 *
+	 * @return array<string,string> slug => label
+	 */
+	public static function image_providers() {
+		return array(
+			'openai' => 'OpenAI',
+			'gemini' => 'Google Gemini',
+		);
+	}
+
+	/**
+	 * A stored provider value as a known slug: anything unknown or missing
+	 * (settings saved before 1.9.0) reads as 'openai'.
+	 *
+	 * @param mixed $value Stored value.
+	 * @return string 'openai' | 'gemini'
+	 */
+	public static function normalise_image_provider( $value ) {
+		$value = is_string( $value ) ? strtolower( trim( $value ) ) : '';
+		return isset( self::image_providers()[ $value ] ) ? $value : 'openai';
 	}
 
 	/**
@@ -102,6 +130,7 @@ class TBT_AI {
 				'anthropic_key' => '',
 				'model'         => self::DEFAULT_BACKUP_MODEL,
 			),
+			'gemini' => array( 'key' => '' ),
 			'text'   => array(),
 			'audio'  => array(),
 			'image'  => array(),
@@ -115,6 +144,9 @@ class TBT_AI {
 
 		if ( isset( $stored['backup'] ) && is_array( $stored['backup'] ) ) {
 			$out['backup'] = array_merge( $out['backup'], $stored['backup'] );
+		}
+		if ( isset( $stored['gemini'] ) && is_array( $stored['gemini'] ) ) {
+			$out['gemini'] = array_merge( $out['gemini'], $stored['gemini'] );
 		}
 		foreach ( self::text_slots() as $slot => $label ) {
 			$row                  = isset( $stored['text'][ $slot ] ) && is_array( $stored['text'][ $slot ] ) ? $stored['text'][ $slot ] : array();
@@ -134,11 +166,13 @@ class TBT_AI {
 			$row                   = isset( $stored['image'][ $slot ] ) && is_array( $stored['image'][ $slot ] ) ? $stored['image'][ $slot ] : array();
 			$out['image'][ $slot ] = array_merge(
 				array(
-					'model'   => '',
-					'quality' => '',
+					'provider' => 'openai',
+					'model'    => '',
+					'quality'  => '',
 				),
 				$row
 			);
+			$out['image'][ $slot ]['provider'] = self::normalise_image_provider( $out['image'][ $slot ]['provider'] );
 		}
 		if ( isset( $stored['prices'] ) && is_array( $stored['prices'] ) ) {
 			$out['prices'] = $stored['prices'];
@@ -245,10 +279,33 @@ class TBT_AI {
 	}
 
 	/**
-	 * An image slot uses the text key of the same slug.
+	 * The one Google key for every Gemini image slot (1.9.0).
+	 */
+	public static function gemini_key() {
+		$s = self::settings();
+		return self::decrypt( $s['gemini']['key'] );
+	}
+
+	/**
+	 * @return string 'openai' | 'gemini'
+	 */
+	public static function image_provider( $slot ) {
+		$s = self::settings();
+		return self::normalise_image_provider( isset( $s['image'][ $slot ]['provider'] ) ? $s['image'][ $slot ]['provider'] : '' );
+	}
+
+	/**
+	 * An OpenAI image slot uses the text key of the same slug; a Gemini one
+	 * uses the Google key.
 	 */
 	public static function has_image_key( $slot ) {
-		return isset( self::image_slots()[ $slot ] ) && self::has_key( $slot );
+		if ( ! isset( self::image_slots()[ $slot ] ) ) {
+			return false;
+		}
+		if ( 'gemini' === self::image_provider( $slot ) ) {
+			return '' !== self::gemini_key();
+		}
+		return self::has_key( $slot );
 	}
 
 	public static function image_model( $slot ) {
@@ -431,10 +488,14 @@ class TBT_AI {
 	 *     @type string $default_model Used when the slot has no model.
 	 *     @type int    $timeout       Seconds, default 150.
 	 * }
-	 * @return array|WP_Error [ 'b64', 'mime', 'provider' => 'openai', 'model',
-	 *                          'input_tokens', 'output_tokens' ]
+	 * @return array|WP_Error [ 'b64', 'mime', 'provider' => 'openai'|'gemini',
+	 *                          'model', 'input_tokens', 'output_tokens' ]
 	 */
 	public static function image( $slot, array $args ) {
+		if ( 'gemini' === self::image_provider( $slot ) ) {
+			return self::gemini_image( $slot, $args );
+		}
+
 		$key = isset( self::image_slots()[ $slot ] ) ? self::key( $slot ) : '';
 		if ( '' === $key ) {
 			return new WP_Error( 'tbt_ai_no_key', sprintf( 'No AI key for "%s" in TBT → AI Keys.', $slot ) );
@@ -491,6 +552,69 @@ class TBT_AI {
 
 		// log_attempt() records counts only; the base64 never reaches the log.
 		self::log_attempt( 'image:' . $slot, 'openai', $model, $call );
+
+		return $call['result'];
+	}
+
+	/**
+	 * One picture from Google Gemini (1.9.0). Ignores default_model (an
+	 * OpenAI name) and quality (OpenAI only). No fallback to OpenAI.
+	 *
+	 * @return array|WP_Error Same shape as image().
+	 */
+	private static function gemini_image( $slot, array $args ) {
+		$key = isset( self::image_slots()[ $slot ] ) ? self::gemini_key() : '';
+		if ( '' === $key ) {
+			return new WP_Error( 'tbt_ai_no_key', 'No Google (Gemini) key in TBT → AI Keys.' );
+		}
+		$model = self::image_model( $slot );
+		if ( '' === $model ) {
+			$model = self::DEFAULT_GEMINI_IMAGE_MODEL;
+		}
+		$prompt = isset( $args['prompt'] ) ? trim( (string) $args['prompt'] ) : '';
+		if ( '' === $prompt ) {
+			return new WP_Error( 'tbt_ai_no_prompt', 'Empty prompt.' );
+		}
+
+		$size    = ! empty( $args['size'] ) ? (string) $args['size'] : self::DEFAULT_IMAGE_SIZE;
+		$timeout = isset( $args['timeout'] ) ? max( 10, (int) $args['timeout'] ) : self::DEFAULT_IMAGE_TIMEOUT;
+		// The key goes in a header, never in the URL.
+		$headers = array( 'x-goog-api-key' => $key );
+		$url     = self::GEMINI_ENDPOINT . rawurlencode( $model ) . ':generateContent';
+		$start   = microtime( true );
+
+		$response = self::post( $url, $headers, self::build_gemini_image_body( $prompt, $size, array( 'IMAGE' ) ), $timeout );
+
+		// A model that needs text and image modalities together gets one retry.
+		if ( ! is_wp_error( $response ) && 400 === (int) wp_remote_retrieve_response_code( $response ) ) {
+			$err = json_decode( wp_remote_retrieve_body( $response ), true );
+			$msg = isset( $err['error']['message'] ) ? (string) $err['error']['message'] : '';
+			if ( false !== stripos( $msg, 'modalit' ) ) {
+				$response = self::post( $url, $headers, self::build_gemini_image_body( $prompt, $size, array( 'TEXT', 'IMAGE' ) ), $timeout );
+			}
+		}
+
+		$ms = (int) round( ( microtime( true ) - $start ) * 1000 );
+
+		if ( is_wp_error( $response ) ) {
+			$call = array(
+				'result' => new WP_Error( 'tbt_ai_http', 'Gemini: ' . $response->get_error_message() ),
+				'http'   => 0,
+				'ms'     => $ms,
+			);
+		} else {
+			$code = (int) wp_remote_retrieve_response_code( $response );
+			$data = json_decode( wp_remote_retrieve_body( $response ), true );
+			$call = array(
+				'result' => self::parse_gemini_image( $code, is_array( $data ) ? $data : array(), $model ),
+				'http'   => $code,
+				'ms'     => $ms,
+			);
+			unset( $data, $response );
+		}
+
+		// log_attempt() records counts only; the base64 never reaches the log.
+		self::log_attempt( 'image:' . $slot, 'gemini', $model, $call );
 
 		return $call['result'];
 	}
@@ -630,6 +754,92 @@ class TBT_AI {
 			'model'         => (string) $model,
 			'input_tokens'  => isset( $data['usage']['input_tokens'] ) ? (int) $data['usage']['input_tokens'] : 0,
 			'output_tokens' => isset( $data['usage']['output_tokens'] ) ? (int) $data['usage']['output_tokens'] : 0,
+		);
+	}
+
+	/**
+	 * Gemini aspect ratio for an OpenAI-style "WxH" size. Anything Gemini
+	 * does not offer, or cannot be read, is '1:1'.
+	 */
+	public static function gemini_aspect( $size ) {
+		$allowed = array( '1:1', '1:4', '1:8', '2:3', '3:2', '3:4', '4:1', '4:3', '4:5', '5:4', '8:1', '9:16', '16:9', '21:9' );
+		if ( ! preg_match( '/^\s*(\d+)\s*[xX×]\s*(\d+)\s*$/u', (string) $size, $m ) ) {
+			return '1:1';
+		}
+		$w = (int) $m[1];
+		$h = (int) $m[2];
+		if ( $w <= 0 || $h <= 0 ) {
+			return '1:1';
+		}
+		$a = $w;
+		$b = $h;
+		while ( 0 !== $b ) {
+			$t = $a % $b;
+			$a = $b;
+			$b = $t;
+		}
+		$ratio = ( $w / $a ) . ':' . ( $h / $a );
+		return in_array( $ratio, $allowed, true ) ? $ratio : '1:1';
+	}
+
+	/**
+	 * Body for POST models/{model}:generateContent.
+	 */
+	public static function build_gemini_image_body( $prompt, $size, array $modalities ) {
+		return array(
+			'contents'         => array( array( 'parts' => array( array( 'text' => (string) $prompt ) ) ) ),
+			'generationConfig' => array(
+				'responseModalities' => array_values( $modalities ),
+				'imageConfig'        => array(
+					'aspectRatio' => self::gemini_aspect( $size ),
+					'imageSize'   => '1K', // Uppercase K; the cheapest standard size.
+				),
+			),
+		);
+	}
+
+	public static function parse_gemini_image( $code, array $data, $model ) {
+		if ( 200 !== (int) $code ) {
+			$detail = isset( $data['error']['message'] ) ? (string) $data['error']['message'] : 'unknown error';
+			return new WP_Error( 'tbt_ai_api', sprintf( 'Gemini HTTP %d: %s', $code, self::short( $detail ) ), array( 'http' => (int) $code ) );
+		}
+		if ( ! empty( $data['promptFeedback']['blockReason'] ) ) {
+			return new WP_Error( 'tbt_ai_blocked', 'Gemini blocked the prompt: ' . self::short( (string) $data['promptFeedback']['blockReason'] ), array( 'http' => 200 ) );
+		}
+
+		$b64   = '';
+		$mime  = '';
+		$parts = isset( $data['candidates'][0]['content']['parts'] ) && is_array( $data['candidates'][0]['content']['parts'] ) ? $data['candidates'][0]['content']['parts'] : array();
+		foreach ( $parts as $part ) {
+			$inline = null;
+			if ( isset( $part['inlineData'] ) && is_array( $part['inlineData'] ) ) {
+				$inline = $part['inlineData'];
+			} elseif ( isset( $part['inline_data'] ) && is_array( $part['inline_data'] ) ) {
+				$inline = $part['inline_data'];
+			}
+			if ( null !== $inline && isset( $inline['data'] ) && '' !== (string) $inline['data'] ) {
+				$b64 = (string) $inline['data'];
+				if ( ! empty( $inline['mimeType'] ) ) {
+					$mime = (string) $inline['mimeType'];
+				} elseif ( ! empty( $inline['mime_type'] ) ) {
+					$mime = (string) $inline['mime_type'];
+				}
+				break;
+			}
+		}
+
+		if ( '' === $b64 ) {
+			$reason = isset( $data['candidates'][0]['finishReason'] ) ? (string) $data['candidates'][0]['finishReason'] : '';
+			return new WP_Error( 'tbt_ai_empty', 'Gemini returned no image' . ( '' !== $reason ? ' (' . self::short( $reason ) . ')' : '' ) . '.', array( 'http' => 200 ) );
+		}
+
+		return array(
+			'b64'           => $b64,
+			'mime'          => '' !== $mime ? $mime : 'image/png',
+			'provider'      => 'gemini',
+			'model'         => (string) $model,
+			'input_tokens'  => isset( $data['usageMetadata']['promptTokenCount'] ) ? (int) $data['usageMetadata']['promptTokenCount'] : 0,
+			'output_tokens' => isset( $data['usageMetadata']['candidatesTokenCount'] ) ? (int) $data['usageMetadata']['candidatesTokenCount'] : 0,
 		);
 	}
 
@@ -779,6 +989,9 @@ class TBT_AI {
 	 * costs nothing. Logged as image:<slot>:test, which Spend leaves out.
 	 */
 	private static function test_image( $slot ) {
+		if ( 'gemini' === self::image_provider( $slot ) ) {
+			return self::test_gemini_image( $slot );
+		}
 		$key = self::key( $slot );
 		if ( '' === $key ) {
 			return array( 'ok' => false, 'message' => 'No key saved yet (uses the text key of this tool).' );
@@ -821,6 +1034,56 @@ class TBT_AI {
 			'ms'     => $ms,
 		);
 		self::log_attempt( 'image:' . $slot . ':test', 'openai', $model, $call );
+		return self::test_result( $call, $model );
+	}
+
+	/**
+	 * Gemini image test: GET models/{model} with the Google key. Generates
+	 * nothing, so it costs nothing. Logged as image:<slot>:test.
+	 */
+	private static function test_gemini_image( $slot ) {
+		$key = self::gemini_key();
+		if ( '' === $key ) {
+			return array( 'ok' => false, 'message' => 'No Google (Gemini) key saved yet.' );
+		}
+		$model = self::image_model( $slot );
+		if ( '' === $model ) {
+			$model = self::DEFAULT_GEMINI_IMAGE_MODEL;
+		}
+
+		$start    = microtime( true );
+		$response = wp_remote_get(
+			self::GEMINI_ENDPOINT . rawurlencode( $model ),
+			array(
+				'timeout' => 20,
+				'headers' => array( 'x-goog-api-key' => $key ),
+			)
+		);
+		$ms = (int) round( ( microtime( true ) - $start ) * 1000 );
+
+		if ( is_wp_error( $response ) ) {
+			$result = new WP_Error( 'tbt_ai_http', 'Gemini: ' . $response->get_error_message() );
+			$code   = 0;
+		} else {
+			$code = (int) wp_remote_retrieve_response_code( $response );
+			if ( 200 === $code ) {
+				$result = array(
+					'input_tokens'  => 0,
+					'output_tokens' => 0,
+				);
+			} else {
+				$data   = json_decode( wp_remote_retrieve_body( $response ), true );
+				$detail = isset( $data['error']['message'] ) ? (string) $data['error']['message'] : 'error';
+				$result = new WP_Error( 'tbt_ai_api', sprintf( 'HTTP %d: %s', $code, self::short( $detail ) ) );
+			}
+		}
+
+		$call = array(
+			'result' => $result,
+			'http'   => $code,
+			'ms'     => $ms,
+		);
+		self::log_attempt( 'image:' . $slot . ':test', 'gemini', $model, $call );
 		return self::test_result( $call, $model );
 	}
 

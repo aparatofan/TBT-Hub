@@ -72,6 +72,14 @@ class TBT_AI_Admin {
 		$model                = isset( $post['backup']['model'] ) ? sanitize_text_field( $post['backup']['model'] ) : '';
 		$s['backup']['model'] = '' !== $model ? $model : TBT_AI::DEFAULT_BACKUP_MODEL;
 
+		// Google (Gemini) key for images.
+		$new = isset( $post['gemini']['key'] ) ? trim( (string) $post['gemini']['key'] ) : '';
+		if ( ! empty( $post['gemini']['remove'] ) ) {
+			$s['gemini']['key'] = '';
+		} elseif ( '' !== $new ) {
+			$s['gemini']['key'] = TBT_AI::encrypt( $new );
+		}
+
 		// Text slots.
 		foreach ( TBT_AI::text_slots() as $slot => $label ) {
 			$row = isset( $post['text'][ $slot ] ) && is_array( $post['text'][ $slot ] ) ? $post['text'][ $slot ] : array();
@@ -84,10 +92,13 @@ class TBT_AI_Admin {
 			$s['text'][ $slot ]['model'] = isset( $row['model'] ) ? sanitize_text_field( $row['model'] ) : '';
 		}
 
-		// Image slots: model and quality only; the key is the text key of the same slug.
+		// Image slots: provider, model and quality. An OpenAI slot uses the text
+		// key of the same slug; a Gemini slot uses the Google key.
 		foreach ( TBT_AI::image_slots() as $slot => $label ) {
-			$row     = isset( $post['image'][ $slot ] ) && is_array( $post['image'][ $slot ] ) ? $post['image'][ $slot ] : array();
-			$quality = isset( $row['quality'] ) ? sanitize_key( $row['quality'] ) : '';
+			$row      = isset( $post['image'][ $slot ] ) && is_array( $post['image'][ $slot ] ) ? $post['image'][ $slot ] : array();
+			$quality  = isset( $row['quality'] ) ? sanitize_key( $row['quality'] ) : '';
+			$provider = isset( $row['provider'] ) ? sanitize_key( $row['provider'] ) : '';
+			$s['image'][ $slot ]['provider'] = isset( TBT_AI::image_providers()[ $provider ] ) ? $provider : 'openai';
 			$s['image'][ $slot ]['model']   = isset( $row['model'] ) ? sanitize_text_field( $row['model'] ) : '';
 			$s['image'][ $slot ]['quality'] = in_array( $quality, TBT_AI::image_qualities(), true ) ? $quality : 'medium';
 		}
@@ -228,33 +239,61 @@ class TBT_AI_Admin {
 				</tbody>
 			</table>
 
-			<h2 style="margin-top:28px;">Images (OpenAI)</h2>
+			<h2 style="margin-top:28px;">Images</h2>
 			<table class="widefat striped" style="max-width:1100px;">
-				<thead><tr><th>Tool</th><th>Key</th><th>Model</th><th>Quality</th><th></th></tr></thead>
+				<thead><tr><th>Tool</th><th>Provider</th><th>Key</th><th>Model</th><th>Quality</th><th></th></tr></thead>
 				<tbody>
 				<?php
 				foreach ( TBT_AI::image_slots() as $slot => $label ) :
 					$row     = $s['image'][ $slot ];
 					$text    = isset( $s['text'][ $slot ] ) ? $s['text'][ $slot ] : array( 'key' => '' );
-					$quality = in_array( $row['quality'], TBT_AI::image_qualities(), true ) ? $row['quality'] : 'medium';
+					$quality  = in_array( $row['quality'], TBT_AI::image_qualities(), true ) ? $row['quality'] : 'medium';
+					$provider = TBT_AI::normalise_image_provider( $row['provider'] );
+					$gemini   = 'gemini' === $provider;
 					?>
 					<tr>
 						<td><strong><?php echo esc_html( $label ); ?></strong></td>
-						<td>Uses the <?php echo esc_html( $label ); ?> key above (<?php echo self::key_cell( $text['key'] ); // phpcs:ignore WordPress.Security.EscapeOutput -- built from escaped parts. ?>)</td>
-						<td><input type="text" name="image[<?php echo esc_attr( $slot ); ?>][model]" value="<?php echo esc_attr( $row['model'] ); ?>" placeholder="<?php echo esc_attr( TBT_AI::DEFAULT_IMAGE_MODEL ); ?>" style="width:180px;"></td>
 						<td>
+							<select name="image[<?php echo esc_attr( $slot ); ?>][provider]">
+								<?php foreach ( TBT_AI::image_providers() as $value => $name ) : ?>
+									<option value="<?php echo esc_attr( $value ); ?>" <?php selected( $provider, $value ); ?>><?php echo esc_html( $name ); ?></option>
+								<?php endforeach; ?>
+							</select>
+						</td>
+						<?php if ( $gemini ) : ?>
+							<td>Uses the Google key below (<?php echo self::key_cell( $s['gemini']['key'] ); // phpcs:ignore WordPress.Security.EscapeOutput -- built from escaped parts. ?>)</td>
+						<?php else : ?>
+							<td>Uses the <?php echo esc_html( $label ); ?> key above (<?php echo self::key_cell( $text['key'] ); // phpcs:ignore WordPress.Security.EscapeOutput -- built from escaped parts. ?>)</td>
+						<?php endif; ?>
+						<td><input type="text" name="image[<?php echo esc_attr( $slot ); ?>][model]" value="<?php echo esc_attr( $row['model'] ); ?>" placeholder="<?php echo esc_attr( $gemini ? TBT_AI::DEFAULT_GEMINI_IMAGE_MODEL : TBT_AI::DEFAULT_IMAGE_MODEL ); ?>" style="width:180px;"></td>
+						<td style="white-space:nowrap;">
 							<select name="image[<?php echo esc_attr( $slot ); ?>][quality]">
 								<option value="low" <?php selected( $quality, 'low' ); ?>>Low</option>
 								<option value="medium" <?php selected( $quality, 'medium' ); ?>>Medium</option>
 								<option value="high" <?php selected( $quality, 'high' ); ?>>High</option>
 							</select>
+							<span class="description">(OpenAI only)</span>
 						</td>
 						<td style="white-space:nowrap;"><?php self::test_button( 'image', $slot ); ?></td>
 					</tr>
 				<?php endforeach; ?>
 				</tbody>
 			</table>
-			<p class="description">Pictures use the tool’s text key. Medium is enough for the small card pictures; High costs about three times more.</p>
+			<p class="description">Choose the provider per tool. OpenAI pictures use the tool’s text key; Gemini pictures use the Google key below. Quality applies to OpenAI only. Medium is enough for the small card pictures; High costs about three times more.</p>
+
+			<h2 style="margin-top:28px;">Google (Gemini) — images</h2>
+			<p class="description">Create the key in Google AI Studio (aistudio.google.com → Get API key). Image generation needs billing switched on for that Google project.</p>
+			<table class="widefat striped" style="max-width:1100px;">
+				<thead><tr><th>Provider</th><th>Key</th><th>New key</th><th>Remove</th></tr></thead>
+				<tbody>
+					<tr>
+						<td><strong>Google Gemini</strong></td>
+						<td><?php echo self::key_cell( $s['gemini']['key'] ); // phpcs:ignore WordPress.Security.EscapeOutput ?></td>
+						<td><input type="password" name="gemini[key]" value="" class="regular-text" placeholder="AIza… (leave blank to keep)" autocomplete="new-password"></td>
+						<td><?php if ( '' !== $s['gemini']['key'] ) : ?><label><input type="checkbox" name="gemini[remove]" value="1"> remove</label><?php endif; ?></td>
+					</tr>
+				</tbody>
+			</table>
 
 			<h2 style="margin-top:28px;">Backup (Anthropic)</h2>
 			<p class="description">Used only when OpenAI fails for a tool (outage, no credit, retired model, timeout). Leave empty for no backup.</p>
@@ -289,7 +328,7 @@ class TBT_AI_Admin {
 			</table>
 
 			<h2 style="margin-top:28px;">Prices</h2>
-			<p class="description">US dollars per 1 million tokens, from the providers’ price pages. Used only for the estimated cost on the Spend tab. A model with no price shows tokens only.</p>
+			<p class="description">US dollars per 1 million tokens, from the providers’ price pages. Used only for the estimated cost on the Spend tab. A model with no price shows tokens only. For Gemini image models, enter the output price per 1M tokens from Google’s price page.</p>
 			<table class="widefat striped" style="max-width:600px;">
 				<thead><tr><th>Model</th><th>$ in / 1M</th><th>$ out / 1M</th></tr></thead>
 				<tbody>
@@ -364,7 +403,8 @@ class TBT_AI_Admin {
 		}
 		foreach ( $s['image'] as $row ) {
 			$model    = trim( (string) $row['model'] );
-			$models[] = '' !== $model ? $model : TBT_AI::DEFAULT_IMAGE_MODEL;
+			$default  = 'gemini' === TBT_AI::normalise_image_provider( $row['provider'] ) ? TBT_AI::DEFAULT_GEMINI_IMAGE_MODEL : TBT_AI::DEFAULT_IMAGE_MODEL;
+			$models[] = '' !== $model ? $model : $default;
 		}
 		$models[] = trim( (string) $s['backup']['model'] );
 		if ( get_option( 'tbt_hub_db_version' ) === TBT_HUB_DB_VERSION ) {
@@ -561,6 +601,6 @@ class TBT_AI_Admin {
 	}
 
 	private static function spend_footnote() {
-		echo '<p class="description" style="max-width:800px;margin-top:12px;">Estimated from token counts and the prices on the Keys tab (* = a model with no price yet). Your OpenAI, Anthropic and ElevenLabs dashboards show the amounts actually billed; with one key per tool you can filter them by key.</p>';
+		echo '<p class="description" style="max-width:800px;margin-top:12px;">Estimated from token counts and the prices on the Keys tab (* = a model with no price yet). Your OpenAI, Anthropic, Google and ElevenLabs dashboards show the amounts actually billed; with one key per tool you can filter them by key.</p>';
 	}
 }
