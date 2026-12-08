@@ -87,6 +87,41 @@ check( 'parse_anthropic: text and tokens', is_array( $r ) && '{"a":1}' === $r['t
 $r = TBT_AI::parse_anthropic( 529, array( 'error' => array( 'message' => 'Overloaded' ) ), 'claude-haiku-5-5' );
 check( 'parse_anthropic: HTTP error message', is_wp_error( $r ) && 'Anthropic HTTP 529: Overloaded' === $r->get_error_message() );
 
+// Image body (1.8.0).
+$ib = TBT_AI::build_openai_image_body( 'gpt-image-2.5-flare', 'A cat', '1024x1024', 'high' );
+check( 'image body: model, prompt, n = 1, size', 'gpt-image-2.5-flare' === $ib['model'] && 'A cat' === $ib['prompt'] && 1 === $ib['n'] && '1024x1024' === $ib['size'] );
+check( 'image body: quality kept when valid', 'high' === $ib['quality'] );
+check( 'image body: webp format keys present', 'webp' === $ib['output_format'] && 82 === $ib['output_compression'] );
+
+$ib = TBT_AI::build_openai_image_body( 'gpt-image-2.5-flare', 'A cat', '1024x1024', 'medium', false );
+check( 'image body: no format keys without format', ! isset( $ib['output_format'] ) && ! isset( $ib['output_compression'] ) && 1 === $ib['n'] );
+
+foreach ( array( 'ultra', '', 'HIGH', 'auto' ) as $q ) {
+	$ib = TBT_AI::build_openai_image_body( 'm', 'p', '1024x1024', $q );
+	check( "image body: quality '$q' → medium", 'medium' === $ib['quality'] );
+}
+foreach ( array( 'low', 'medium', 'high' ) as $q ) {
+	$ib = TBT_AI::build_openai_image_body( 'm', 'p', '1024x1024', $q );
+	check( "image body: quality '$q' kept", $q === $ib['quality'] );
+}
+
+// Image parser.
+$r = TBT_AI::parse_openai_image( 200, array( 'data' => array( array( 'b64_json' => 'AAAA' ) ), 'usage' => array( 'input_tokens' => 40, 'output_tokens' => 272 ) ), 'gpt-image-2.5-flare', 'image/webp' );
+check( 'parse_openai_image: success with usage', is_array( $r ) && 'AAAA' === $r['b64'] && 'image/webp' === $r['mime'] && 'openai' === $r['provider'] && 'gpt-image-2.5-flare' === $r['model'] && 40 === $r['input_tokens'] && 272 === $r['output_tokens'] );
+
+$r = TBT_AI::parse_openai_image( 200, array( 'data' => array( array( 'b64_json' => 'BBBB' ) ) ), 'gpt-image-2.5-flare', 'image/png' );
+check( 'parse_openai_image: success without usage → tokens 0', is_array( $r ) && 'BBBB' === $r['b64'] && 'image/png' === $r['mime'] && 0 === $r['input_tokens'] && 0 === $r['output_tokens'] );
+
+$r = TBT_AI::parse_openai_image( 200, array( 'data' => array() ), 'gpt-image-2.5-flare', 'image/webp' );
+check( 'parse_openai_image: empty data is an error', is_wp_error( $r ) && 'OpenAI returned no image.' === $r->get_error_message() );
+
+$r = TBT_AI::parse_openai_image( 400, array( 'error' => array( 'message' => 'Your request was rejected by the safety system.' ) ), 'gpt-image-2.5-flare', 'image/webp' );
+check( 'parse_openai_image: 400 message passes through', is_wp_error( $r ) && 'OpenAI HTTP 400: Your request was rejected by the safety system.' === $r->get_error_message() );
+
+// Slots.
+check( 'image_slots ⊆ text_slots', array() === array_diff( array_keys( TBT_AI::image_slots() ), array_keys( TBT_AI::text_slots() ) ) );
+check( 'text_slots: speaking_cards is last', 'speaking_cards' === array_key_last( TBT_AI::text_slots() ) );
+
 // Cost.
 $prices = array( 'gpt-5.6-luna' => array( 'in' => 0.20, 'out' => 1.20 ) );
 check( 'cost: 1M in + 1M out = $1.40', abs( TBT_AI::cost( 'gpt-5.6-luna', 1000000, 1000000, $prices ) - 1.40 ) < 1e-9 );

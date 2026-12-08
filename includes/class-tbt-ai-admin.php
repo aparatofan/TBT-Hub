@@ -1,6 +1,7 @@
 <?php
 /**
- * TBT → AI Keys admin page: Keys tab (save + Test) and Spend tab (Hub 1.7.0).
+ * TBT → AI Keys admin page: Keys tab (save + Test) and Spend tab (Hub 1.7.0;
+ * image slots since 1.8.0).
  *
  * Administrator-only. A key is never printed: the page shows "•••• last4"
  * and an empty field where a new key replaces the stored one.
@@ -83,6 +84,14 @@ class TBT_AI_Admin {
 			$s['text'][ $slot ]['model'] = isset( $row['model'] ) ? sanitize_text_field( $row['model'] ) : '';
 		}
 
+		// Image slots: model and quality only; the key is the text key of the same slug.
+		foreach ( TBT_AI::image_slots() as $slot => $label ) {
+			$row     = isset( $post['image'][ $slot ] ) && is_array( $post['image'][ $slot ] ) ? $post['image'][ $slot ] : array();
+			$quality = isset( $row['quality'] ) ? sanitize_key( $row['quality'] ) : '';
+			$s['image'][ $slot ]['model']   = isset( $row['model'] ) ? sanitize_text_field( $row['model'] ) : '';
+			$s['image'][ $slot ]['quality'] = in_array( $quality, TBT_AI::image_qualities(), true ) ? $quality : 'medium';
+		}
+
 		// Audio slots.
 		foreach ( TBT_AI::audio_slots() as $slot => $label ) {
 			$row = isset( $post['audio'][ $slot ] ) && is_array( $post['audio'][ $slot ] ) ? $post['audio'][ $slot ] : array();
@@ -131,7 +140,8 @@ class TBT_AI_Admin {
 
 		$valid = ( 'backup' === $kind )
 			|| ( 'text' === $kind && isset( TBT_AI::text_slots()[ $slot ] ) )
-			|| ( 'audio' === $kind && isset( TBT_AI::audio_slots()[ $slot ] ) );
+			|| ( 'audio' === $kind && isset( TBT_AI::audio_slots()[ $slot ] ) )
+			|| ( 'image' === $kind && isset( TBT_AI::image_slots()[ $slot ] ) );
 		if ( ! $valid ) {
 			wp_send_json_error( array( 'message' => 'Unknown slot.' ), 400 );
 		}
@@ -217,6 +227,34 @@ class TBT_AI_Admin {
 				<?php endforeach; ?>
 				</tbody>
 			</table>
+
+			<h2 style="margin-top:28px;">Images (OpenAI)</h2>
+			<table class="widefat striped" style="max-width:1100px;">
+				<thead><tr><th>Tool</th><th>Key</th><th>Model</th><th>Quality</th><th></th></tr></thead>
+				<tbody>
+				<?php
+				foreach ( TBT_AI::image_slots() as $slot => $label ) :
+					$row     = $s['image'][ $slot ];
+					$text    = isset( $s['text'][ $slot ] ) ? $s['text'][ $slot ] : array( 'key' => '' );
+					$quality = in_array( $row['quality'], TBT_AI::image_qualities(), true ) ? $row['quality'] : 'medium';
+					?>
+					<tr>
+						<td><strong><?php echo esc_html( $label ); ?></strong></td>
+						<td>Uses the <?php echo esc_html( $label ); ?> key above (<?php echo self::key_cell( $text['key'] ); // phpcs:ignore WordPress.Security.EscapeOutput -- built from escaped parts. ?>)</td>
+						<td><input type="text" name="image[<?php echo esc_attr( $slot ); ?>][model]" value="<?php echo esc_attr( $row['model'] ); ?>" placeholder="<?php echo esc_attr( TBT_AI::DEFAULT_IMAGE_MODEL ); ?>" style="width:180px;"></td>
+						<td>
+							<select name="image[<?php echo esc_attr( $slot ); ?>][quality]">
+								<option value="low" <?php selected( $quality, 'low' ); ?>>Low</option>
+								<option value="medium" <?php selected( $quality, 'medium' ); ?>>Medium</option>
+								<option value="high" <?php selected( $quality, 'high' ); ?>>High</option>
+							</select>
+						</td>
+						<td style="white-space:nowrap;"><?php self::test_button( 'image', $slot ); ?></td>
+					</tr>
+				<?php endforeach; ?>
+				</tbody>
+			</table>
+			<p class="description">Pictures use the tool’s text key. Medium is enough for the small card pictures; High costs about three times more.</p>
 
 			<h2 style="margin-top:28px;">Backup (Anthropic)</h2>
 			<p class="description">Used only when OpenAI fails for a tool (outage, no credit, retired model, timeout). Leave empty for no backup.</p>
@@ -324,6 +362,10 @@ class TBT_AI_Admin {
 		foreach ( $s['text'] as $row ) {
 			$models[] = trim( (string) $row['model'] );
 		}
+		foreach ( $s['image'] as $row ) {
+			$model    = trim( (string) $row['model'] );
+			$models[] = '' !== $model ? $model : TBT_AI::DEFAULT_IMAGE_MODEL;
+		}
 		$models[] = trim( (string) $s['backup']['model'] );
 		if ( get_option( 'tbt_hub_db_version' ) === TBT_HUB_DB_VERSION ) {
 			$logged = $wpdb->get_col( "SELECT DISTINCT model FROM " . TBT_AI::table() . " WHERE model <> ''" ); // phpcs:ignore
@@ -407,6 +449,9 @@ class TBT_AI_Admin {
 		}
 		foreach ( TBT_AI::audio_slots() as $slug => $label ) {
 			$labels[ 'audio:' . $slug ] = $label . ' (audio)';
+		}
+		foreach ( TBT_AI::image_slots() as $slug => $label ) {
+			$labels[ 'image:' . $slug ] = $label . ' (images)';
 		}
 
 		$tools = array();
