@@ -167,7 +167,8 @@ check( 'GEMINI_ENDPOINT is v1 and keyless', 'https://generativelanguage.googleap
 
 // Slots.
 check( 'image_slots ⊆ text_slots', array() === array_diff( array_keys( TBT_AI::image_slots() ), array_keys( TBT_AI::text_slots() ) ) );
-check( 'text_slots: speaking_cards is last', 'speaking_cards' === array_key_last( TBT_AI::text_slots() ) );
+check( 'text_slots: paraphrase is last', 'paraphrase' === array_key_last( TBT_AI::text_slots() ) );
+check( 'audio_slots: paraphrase is last', 'paraphrase' === array_key_last( TBT_AI::audio_slots() ) );
 
 // Cost.
 $prices = array( 'gpt-5.6-luna' => array( 'in' => 0.20, 'out' => 1.20 ) );

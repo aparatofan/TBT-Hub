@@ -52,6 +52,7 @@ class TBT_AI {
 			'notes_ask_ai'  => 'Notes — Ask AI',
 			'notes_cards'   => 'Notes — Expression cards',
 			'speaking_cards' => 'Speaking Cards',
+			'paraphrase'     => 'Paraphrase',
 		);
 	}
 
@@ -109,6 +110,7 @@ class TBT_AI {
 			'drill'      => 'Translation Drill',
 			'dictionary' => 'Dictionary',
 			'notes'      => 'Notes',
+			'paraphrase' => 'Paraphrase',
 		);
 	}
 

@@ -8,11 +8,11 @@ filter, so the index always reflects what is actually installed and active.
 
 ---
 
-## AI Keys (1.7.0, images 1.8.0, Gemini images 1.9.0)
+## AI Keys (1.7.0, images 1.8.0, Gemini images 1.9.0, Paraphrase slots 1.10.0)
 
 TBT → **AI Keys** (administrators only) holds one OpenAI key and model per tool, the image provider, model and quality for tools that make pictures, one Google (Gemini) key for images, one Anthropic backup key, and the ElevenLabs keys. The **Spend** tab shows calls, failures, backup use, tokens and estimated cost per tool per month, from the `{prefix}tbt_ai_log` table (counts only, no prompts; pruned after 13 months).
 
-Text slots: `swipe`, `drill`, `dictionary`, `matching_game`, `flashcards`, `notes_ask_ai`, `notes_cards`, `speaking_cards`. Image slots (1.8.0): `speaking_cards`. Audio slots: `flashcards`, `fill`, `drill`, `dictionary`, `notes`.
+Text slots: `swipe`, `drill`, `dictionary`, `matching_game`, `flashcards`, `notes_ask_ai`, `notes_cards`, `speaking_cards`, `paraphrase` (1.10.0). Image slots (1.8.0): `speaking_cards`. Audio slots: `flashcards`, `fill`, `drill`, `dictionary`, `notes`, `paraphrase` (1.10.0).
 
 Public API for tools (always guard with `class_exists( 'TBT_AI' )` and keep the old path as fallback):
 
